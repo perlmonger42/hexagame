@@ -1,336 +1,189 @@
-// piece.scad — Game pieces: shard module + all 6 polyiamonds.
+// piece.scad — Game pieces: polyiamonds built from a triangular grid.
 //
-// Two-step construction:
-//   1. union() fat shards (20mm top plate on smaller bottom bump)
-//   2. intersection() with the piece's outline offset inward by shard_bottom_inset()
-//      at groove depth, trimming piece edges for fingernail gap
+// Each piece is a list of grid cells.  _make_piece() unions the shards,
+// computes the exterior trim automatically via offset(), and auto-centers
+// the result.
+//
+// Grid coordinate system:
+//
+//   Position (q, r) addresses one equilateral triangle in a triangular grid.
+//     x = q * tri_side() / 2
+//     y = r * tri_height(tri_side())
+//   Up-pointing if (q + r) is even, down-pointing if odd.
+//
+//   Within a row (same r), triangles alternate up/down and tile seamlessly.
+//   Rows are spaced one triangle-height apart.
+//
+//   Example — the trapezoid is three cells in a row:
+//
+//        +----------+
+//       / \  (1,0) / \
+//      /   \ down /   \
+//     /(0,0)\    /(2,0)\
+//    /  up   \  /  up   \
+//   +---------\/---------+
 
 use <params.scad>
 
 $fn = 24;
 
 // ---------------------------------------------------------------------------
-// Equilateral triangle helpers (2-D, centered at centroid, point-up)
+// 2D triangle — centered at bounding-box center, point-up
 // ---------------------------------------------------------------------------
 
-// Vertices of an equilateral triangle with given side length,
-// centroid at origin, one vertex pointing up (+Y).
 function tri_vertices(s) =
-    let(R = tri_circumradius(s))
-    [for (i = [0:2])
-        let(a = 90 + 120 * i)
-        [R * cos(a), R * sin(a)]
-    ];
+    let(h = tri_height(s))
+    [[0, h/2], [-s/2, -h/2], [s/2, -h/2]];
 
 module tri_2d(s) {
     polygon(tri_vertices(s));
 }
 
-// Same triangle, point-down (rotated 180°). Used for flipped shards.
-module tri_2d_down(s) {
-    rotate([0, 0, 180]) tri_2d(s);
-}
+// ---------------------------------------------------------------------------
+// Grid coordinate system
+// ---------------------------------------------------------------------------
+
+function _grid_pos(q, r) =
+    [q * tri_side() / 2, r * tri_height(tri_side())];
+
+function _grid_is_up(q, r) = (q + r) % 2 == 0;
+
+// Bounding-box center of all cells (for auto-centering pieces at the origin).
+function _cells_center(cells) =
+    let(
+        s = tri_side(),
+        h = tri_height(s),
+        xs = [for (c = cells) c[0] * s / 2],
+        ys = [for (c = cells) c[1] * h]
+    )
+    [(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2];
 
 // ---------------------------------------------------------------------------
 // Shard — the atomic building block
 //
-// A "fat" shard: 20mm triangle (piece_body thick) on top of 18mm triangle
-// (wall_height thick). The inset creates the bump that sits between walls.
-// Origin: centroid of the 20mm triangle, z=0 at the bottom.
+// Two-layer prism: wide top plate + narrower bottom bump.
+// Origin at the bounding-box center of the top plate.
+// The bump is shifted to align its centroid with the top plate's centroid
+// so that wall clearance is uniform on all three sides.
 //
-// The shard is an upward-pointing equilateral triangle. To flip it (for
-// alternating rows), rotate 180° around Z.
+// The top plate is NOT filleted here — adjacent shards must tile without
+// gaps.  Piece-level corner rounding is applied by _trim_body instead.
+// The bump IS filleted individually since bumps don't share edges.
 // ---------------------------------------------------------------------------
 
 module shard() {
     body_h = piece_body();
     groove_h = wall_height();
+    fr = piece_fillet_r();
 
-    // Top: full 20mm triangle
     translate([0, 0, groove_h])
         linear_extrude(body_h)
             tri_2d(tri_side());
 
-    // Bottom: 18mm triangle (inset 1mm per edge perpendicular)
-    linear_extrude(groove_h)
-        tri_2d(shard_bottom_side());
-}
-
-// Place a point-up shard at a given centroid position.
-module shard_up(x, y) {
-    translate([x, y, 0]) shard();
-}
-
-// Place a point-down shard (rotated 180°) at a given centroid position.
-module shard_down(x, y) {
-    translate([x, y, 0]) rotate([0, 0, 180]) shard();
+    bump_dy = (tri_height(shard_bottom_side()) - tri_height(tri_side())) / 6;
+    translate([0, bump_dy, 0])
+        linear_extrude(groove_h)
+            offset(r = fr) offset(r = -fr)
+                tri_2d(shard_bottom_side());
 }
 
 // ---------------------------------------------------------------------------
-// Exterior trim via intersection
+// Grid placement helpers
+// ---------------------------------------------------------------------------
+
+module _place_shard(q, r) {
+    pos = _grid_pos(q, r);
+    translate([pos[0], pos[1], 0])
+        rotate([0, 0, _grid_is_up(q, r) ? 0 : 180])
+            shard();
+}
+
+module _cell_2d(q, r) {
+    pos = _grid_pos(q, r);
+    translate([pos[0], pos[1]])
+        rotate([0, 0, _grid_is_up(q, r) ? 0 : 180])
+            tri_2d(tri_side());
+}
+
+// ---------------------------------------------------------------------------
+// Trim body — piece outline with edge gap and corner rounding
 //
-// We intersect the assembled piece with a "trim body": a prism with the polyomino's
-// outline inset by edge_slop().
+// Shrink by (edge_slop + fillet), then expand by fillet.  Net inward
+// offset is edge_slop; convex corners are rounded to piece_fillet_r().
 // ---------------------------------------------------------------------------
 
-// Trim body for a convex piece given its outline polygon (list of 2D points).
-module trim_body(outline, ext_oh) {
+module _trim_body(cells) {
+    fr = piece_fillet_r();
     translate([0, 0, -0.01])
-        linear_extrude(tile_thickness() + 0.02)
-        offset(r = -edge_slop())
-        polygon(outline);
+        linear_extrude(piece_thickness() + 0.02)
+        offset(r = fr) offset(r = -(edge_slop() + fr))
+        union() {
+            for (c = cells) _cell_2d(c[0], c[1]);
+        }
 }
 
 // ---------------------------------------------------------------------------
-// Shard centroid helpers
-// ---------------------------------------------------------------------------
-
-function _cr() = tri_inradius(tri_side());    // ~5.77
-function _CR() = tri_circumradius(tri_side()); // ~11.55
-function _hs() = tri_side() / 2;              // 10
-function _h()  = tri_height(tri_side());       // ~17.32
-
-// ---------------------------------------------------------------------------
-// Piece: Moniamond (1 shard)
-// ---------------------------------------------------------------------------
-
-module moniamond() {
-    outline = tri_vertices(tri_side());
-    intersection() {
-        shard();
-        trim_body(outline);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Piece: Diamond (2 shards, base-to-base)
+// Generic piece constructor
 //
-//     /\
-//    /  \
-//   / up \
-//   \ dn /
-//    \  /
-//     \/
-//
-// Shared edge is horizontal. Up-triangle centroid at y=+cr, down at y=-cr.
+// 1. Union 3D shards at grid positions.
+// 2. Intersect with trim body (edge gap + corner rounding).
+// 3. Auto-center the result at the origin.
 // ---------------------------------------------------------------------------
 
-module diamond() {
-    cr = _cr();
-    s = tri_side();
-    R = _CR();
-
-    // Outer vertices of the rhombus:
-    //   top:    (0, cr + CR)    — up-shard's apex
-    //   right:  (s/2, 0)        — shared edge endpoint
-    //   bottom: (0, -(cr + CR)) — down-shard's apex
-    //   left:   (-s/2, 0)       — shared edge endpoint
-    dia_outline = [
-        [0, cr + R],
-        [s/2, 0],
-        [0, -(cr + R)],
-        [-s/2, 0]
-    ];
-
+module _make_piece(cells) {
+    center = _cells_center(cells);
+    translate([-center[0], -center[1], 0])
     intersection() {
         union() {
-            shard_up(0, cr);
-            shard_down(0, -cr);
+            for (c = cells) _place_shard(c[0], c[1]);
         }
-        trim_body(dia_outline);
+        _trim_body(cells);
     }
 }
 
 // ---------------------------------------------------------------------------
-// Piece: Trapezoid / Triamond (3 shards)
-//
-// Up-down-up in a row, forming a trapezoid. The down-shard nestles into
-// the gap between the two up-shards.
-//
-//        +---------+
-//       / \       / \
-//      /   \  2  /   \
-//     /  1  \   /  3  \
-//    /       \ /       \
-//   +---------+---------+
-//
-// Centroids:
-//   Shard 1 (up):   (-s/2, -s√3/12)
-//   Shard 2 (down):  (0,    s√3/12)
-//   Shard 3 (up):   (s/2,  -s√3/12)
-//
-// (Centered so the trapezoid's geometric center is at the origin.)
+// Piece definitions — each is just a list of (q, r) grid cells
 // ---------------------------------------------------------------------------
 
-module trapezoid() {
-    s = tri_side();
-    cr = _cr();
-    CR = _CR();
+_moniamond_cells  = [[0, 0]];
 
-    // Centroid y-offsets (centered so trapezoid's geometric center is at origin)
-    y_up   = -s * sqrt(3) / 12;
-    y_down =  s * sqrt(3) / 12;
+_diamond_cells    = [[0, 0], [0, -1]];
 
-    // All top vertices/edges meet at y = s√3/4; all bottom at y = -s√3/4.
-    top_y = s * sqrt(3) / 4;
-    bot_y = -top_y;
+_trapezoid_cells  = [[0, 0], [1, 0], [2, 0]];
 
-    trap_outline = [
-        [-s/2, top_y],    // shard 1 top
-        [s/2, top_y],     // shard 3 top
-        [s, bot_y],       // shard 3 bottom-right
-        [-s, bot_y]       // shard 1 bottom-left
-    ];
+_tetriamond_cells = [[0, 0], [1, 0], [2, 0], [1, 1]];
 
-    intersection() {
-        union() {
-            shard_up(-s/2, y_up);
-            shard_down(0, y_down);
-            shard_up(s/2, y_up);
-        }
-        trim_body(trap_outline);
-    }
-}
+_hexiamond_cells  = [
+    [0, 0], [-1, 0], [1, 0],
+    [-1, 1], [0, 1], [1, 1]
+];
+
+_half_hex_cells = [
+    [-3, -1], [-2, -1], [-1, -1], [0, -1], [1, -1], [2, -1], [3, -1],
+    [-2,  0], [-1,  0], [0,  0],  [1,  0], [2,  0]
+];
 
 // ---------------------------------------------------------------------------
-// Piece: Tetriamond (4 shards — 40mm equilateral triangle)
-//
-// Large point-up triangle made of 4 shards:
-//   Top: 1 up-shard
-//   Bottom row: up, down, up (left to right)
-// Medial triangle (center) is the down-shard.
+// Public modules — same API as before
 // ---------------------------------------------------------------------------
 
-module tetriamond() {
-    s = tri_side();
-    cr = _cr();
-    CR = _CR();
-
-    // Large triangle (side 2s) centroid at origin.
-    R_big = tri_circumradius(2 * s);
-    r_big = tri_inradius(2 * s);
-
-    // Shard centroids, positioned so each shard's outer vertex
-    // aligns with the corresponding vertex of the large triangle.
-    top_y = R_big - CR;          // top shard (up)
-    bl_x = -s/2;                 // bottom-left shard (up)
-    bl_y = -r_big + cr;
-    br_x = s/2;                  // bottom-right shard (up, mirror)
-    br_y = bl_y;
-    c_y = 0;                     // center shard (down, medial triangle)
-
-    // Outline: large equilateral triangle
-    big_outline = tri_vertices(2 * s);
-
-    intersection() {
-        union() {
-            shard_up(0, top_y);
-            shard_down(0, c_y);
-            shard_up(bl_x, bl_y);
-            shard_up(br_x, br_y);
-        }
-        trim_body(big_outline);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Piece: Half-Hex / Dodeciamond (12 shards filling upper half of hex)
-//
-// The horizontal diameter (0° axis) splits the hex. Upper half = 12 shards.
-// We generate all 24 shard positions via sector subdivision, keep those
-// with centroid y > 0.
-// ---------------------------------------------------------------------------
-
-module half_hex() {
-    // Outline: upper half of hex
-    //   Vertices: (40,0), (20, 34.64), (-20, 34.64), (-40, 0)
-    hh_outline = [
-        for (i = [0:3]) hex_vertex(i)
-    ];
-
-    intersection() {
-        union() {
-            for (pos = _half_hex_positions())
-                if (pos[2] > 0)
-                    shard_up(pos[0], pos[1]);
-                else
-                    shard_down(pos[0], pos[1]);
-        }
-        trim_body(hh_outline);
-    }
-}
-
-function _all_shard_positions() =
-    [for (sector = [0:5]) each _sector_shards(sector)];
-
-function _sector_shards(sector) =
-    let(
-        R = hex_side(),
-        a0 = sector * 60,
-        a1 = (sector + 1) * 60,
-        v0 = [0, 0],
-        v1 = [R * cos(a0), R * sin(a0)],
-        v2 = [R * cos(a1), R * sin(a1)],
-        m01 = (v0 + v1) / 2,
-        m02 = (v0 + v2) / 2,
-        m12 = (v1 + v2) / 2,
-        c0 = (v0 + m01 + m02) / 3,
-        c1 = (v1 + m01 + m12) / 3,
-        c2 = (v2 + m02 + m12) / 3,
-        cm = (m01 + m02 + m12) / 3,
-        up = (sector % 2 == 0) ? 1 : -1
-    )
-    [[c0[0], c0[1], up],
-     [c1[0], c1[1], up],
-     [c2[0], c2[1], up],
-     [cm[0], cm[1], -up]];
-
-function _half_hex_positions() =
-    [for (p = _all_shard_positions()) if (p[1] > 0.01) p];
-
-// ---------------------------------------------------------------------------
-// Piece: Hexiamond (6 shards forming a small hexagon)
-//
-// 6 triangles with one VERTEX at the center, radiating outward.
-// Each shard's centroid is at distance CR from center, at angles
-// 30°, 90°, 150°, 210°, 270°, 330°. Even indices are up, odd are down.
-// ---------------------------------------------------------------------------
-
-module hexiamond() {
-    s = tri_side();
-    CR = _CR();
-
-    // Outline: regular hexagon of side s
-    hex_outline = [for (i = [0:5]) let(a = 60*i) [s * cos(a), s * sin(a)]];
-
-    intersection() {
-        union() {
-            for (i = [0:5]) {
-                a = 30 + 60 * i;
-                cx = CR * cos(a);
-                cy = CR * sin(a);
-                if (i % 2 == 0)
-                    shard_up(cx, cy);
-                else
-                    shard_down(cx, cy);
-            }
-        }
-        trim_body(hex_outline);
-    }
-}
+module moniamond()  { _make_piece(_moniamond_cells); }
+module diamond()    { _make_piece(_diamond_cells); }
+module trapezoid()  { _make_piece(_trapezoid_cells); }
+module tetriamond() { _make_piece(_tetriamond_cells); }
+module hexiamond()  { _make_piece(_hexiamond_cells); }
+module half_hex()   { _make_piece(_half_hex_cells); }
 
 // ---------------------------------------------------------------------------
 // Render all pieces when opened directly (spread out for viewing)
 // ---------------------------------------------------------------------------
 
-// Bottom row: four smaller pieces
 spread = 50;
 translate([-1.5 * spread, 0, 0]) moniamond();
 translate([-0.5 * spread, 0, 0]) diamond();
 translate([ 0.5 * spread, 0, 0]) trapezoid();
 translate([ 1.5 * spread, 0, 0]) hexiamond();
 
-// Top row: two larger pieces
-row2_y = 35;
+row2_y = 50;
 translate([-45, row2_y, 0]) tetriamond();
-translate([ 45, row2_y - 10, 0]) half_hex();
+translate([ 45, row2_y, 0]) half_hex();

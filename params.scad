@@ -20,6 +20,7 @@ function tile_thickness() = base_thickness() + wall_height();
 
 function piece_thickness() = 3;   // 2mm groove + 1mm body
 function piece_body()      = piece_thickness() - wall_height();
+function piece_fillet_r()  = 1;   // corner rounding radius on piece triangles
 
 // --- Tolerances (all separate, all tunable) ---
 

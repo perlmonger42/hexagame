@@ -12,11 +12,11 @@ This document captures design decisions, gotchas, and implementation details tha
 - `modules.scad` — Uses nothing. Provides `hemisphere()`, `biscuit()`, `ridge()`.
 - `tile.scad` — Uses `params.scad`, `modules.scad`. Defines `hex_vertices()`, `hex_edge_midpoint()` (hex_vertex comes from params).
 - `clip.scad` — Uses `params.scad`, `modules.scad`.
-- `piece.scad` — Uses `params.scad` only. Piece geometry is triangle-based. **Important:** `hex_vertex()` lives in `params.scad` because `piece.scad` (half_hex) needs it and does not use `tile.scad`. Do not move it to tile.scad.
+- `piece.scad` — Uses `params.scad` only. Piece geometry is triangle-based, built from a `(q, r)` grid coordinate system.
 
 ### Shared vs. Local Geometry
 
-`hex_vertex(i, r)` is in `params.scad` because both `tile.scad` and `piece.scad` need it. `piece.scad` uses it for the half-hex outline; it does not include `tile.scad`.
+`hex_vertex(i, r)` is in `params.scad` because `tile.scad` needs it. It could be moved to `tile.scad` in principle, but keeping shared helpers in `params.scad` is harmless.
 
 ---
 
@@ -24,7 +24,7 @@ This document captures design decisions, gotchas, and implementation details tha
 
 - **Orientation:** Vertices at 0°, 60°, 120°, 180°, 240°, 300°; top and bottom edges aligned with x axis.
 - **Subdivision:** 24 equilateral triangles per tile, 20mm side. Six sectors of 4 triangles each (1 touching hex center, 3 along hex edge with alternating up/down triangles).
-- **Walls:** Three families — (1) main diagonals (vertex to opposite vertex), (2) edge walls (adjacent vertices), (3) minor diagonals (edge midpoint to midpoint two edges away). All use the same cross-section; exterior walls are trimmed by the hex boundary punch.
+- **Walls:** Three families — (1) main diagonals (vertex to opposite vertex), (2) edge walls (adjacent vertices), (3) minor diagonals (edge midpoint to midpoint two edges away). All use the same cross-section; exterior walls are trimmed by intersection with the hex boundary prism.
 
 ---
 
@@ -49,22 +49,25 @@ Two distinct shapes, both in `modules.scad`:
 
 ## Piece Construction
 
-### Two-Step Process
+### Grid Coordinate System
 
-1. **Fat shards:** Union of triangles with full 20mm top, 18mm bottom (inset by `shard_bottom_inset`). The bottom triangle uses `shard_bottom_side()`.
-2. **Exterior trim:** Intersection with a "trim body" — full outline above the groove, inset outline (`offset(r = -ext_oh)`) in the groove zone. This trims exterior edges for fingernail access without affecting interior joins.
+Pieces are built from a `(q, r)` triangular grid. Each cell addresses one equilateral triangle:
 
-`ext_trim_body(outline)` uses `edge_slop()` as the inset. The trim affects base plate only.
+- Position: `x = q * tri_side() / 2`, `y = r * tri_height(tri_side())`
+- Up-pointing if `(q + r)` is even, down-pointing if odd.
+- Within a row (same `r`), triangles alternate up/down and tile seamlessly.
 
-### Shard Orientation
+Each piece is defined as a list of `[q, r]` grid cells. The `_make_piece(cells)` module handles everything: shard placement, exterior trim, and auto-centering.
 
-- Point-up: centroid at origin, vertex at +Y.
-- Point-down: rotate 180° around Z. Used for alternating rows in the hex grid.
-- `shard_up(x,y)` and `shard_down(x,y)` place at centroid positions.
+### Shard Module
 
-### Piece Outlines
+The shard is a two-layer prism (wide top plate + narrower bottom bump), centered at the bounding-box center of the top plate. The bump is shifted by `(tri_height(bump_s) - tri_height(top_s)) / 6` to align centroids, keeping wall clearance uniform on all three sides.
 
-Each piece needs an outline polygon for the trim. Convex pieces: compute vertices directly. Half-hex: use `hex_vertex(i)` for i in [0:3] (upper half). Hexiamond: regular hexagon of side `tri_side()`.
+Both layers are filleted in the XY plane using `offset(r = R) offset(r = -R)`, controlled by `piece_fillet_r()` in `params.scad`. This rounds corners to the fillet radius while preserving straight-edge positions. No XZ/YZ rounding — the pieces are thin enough (3mm) that square-extruded edges are comfortable.
+
+### Automatic Trim
+
+The exterior trim body is computed automatically: `offset(r = -edge_slop())` applied to the 2D union of all cell triangles, extruded to full piece height. Interior joins are unaffected because shared edges aren't on the union boundary.
 
 ---
 
@@ -89,7 +92,7 @@ All in `params.scad`. Tune separately:
 
 ## Wall Cross-Section
 
-Walls use `ridge()` with `r = wall_width() / 2` (1mm). Height is `wall_height()` (2mm). Profile: 1mm vertical cylinder, 1mm hemisphere cap. Exterior walls are full-width ridges that get trimmed to half by the hex punch — they are not a different shape, just clipped at the boundary.
+Walls use `ridge()` with `r = wall_width() / 2` (1mm). Height is `wall_height()` (2mm). Profile: 1mm vertical cylinder, 1mm hemisphere cap. Exterior walls are full-width ridges that get trimmed to half by intersection with the hex boundary prism — they are not a different shape, just clipped at the boundary.
 
 ---
 
@@ -107,8 +110,9 @@ The demo has known issues: tile orientation and piece alignment with the grid ma
 
 ## Parameter Changes to Watch
 
-- **`wall_height()`** — Affects groove depth in pieces, wall height in tiles, trim_body, shard. Keep `piece_thickness() = wall_height() + 1` if you want 1mm body, or increase piece_thickness for a thicker body.
-- **`piece_thickness()`** — Affects `piece_body()` and the trim_body body zone height.
+- **`wall_height()`** — Affects groove depth in pieces, wall height in tiles, shard bump height. Keep `piece_thickness() = wall_height() + 1` if you want 1mm body, or increase piece_thickness for a thicker body.
+- **`piece_thickness()`** — Affects `piece_body()` and the trim extrusion height.
+- **`piece_fillet_r()`** — Corner rounding radius on piece triangles (both top plate and bump). Applied via `offset(r) offset(-r)` in 2D before extrusion.
 - **Clip dimensions** — Changing `clip_hook_depth` or `clip_neck_width` requires the recess math in `_clip_recesses()` to stay in sync. The recess uses derived functions (`clip_recess_*`) that add `clip_slop()`.
 
 ---
