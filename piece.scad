@@ -9,19 +9,33 @@
 //   Position (q, r) addresses one equilateral triangle in a triangular grid.
 //     x = q * tri_side() / 2
 //     y = r * tri_height(tri_side())
-//   Up-pointing if (q + r) is even, down-pointing if odd.
+//   Up-pointing (^) if (q + r) is even, down-pointing (v) if odd.
 //
 //   Within a row (same r), triangles alternate up/down and tile seamlessly.
 //   Rows are spaced one triangle-height apart.
 //
-//   Example — the trapezoid is three cells in a row:
 //
-//        +----------+
-//       / \  (1,0) / \
-//      /   \ down /   \
-//     /(0,0)\    /(2,0)\
-//    /  up   \  /  up   \
-//   +---------\/---------+
+//              +-----------+-----------+-----------+
+//             / \         / \         / \         /
+//            /   \  0,1  /   \  2,1  /   \  4,1  /
+//    r=1 . ./     \  v  /  ^  \  v  /  ^  \  v  /  ^
+//          / -1,1  \   /  1,1  \   /  3,1  \   /  5,1
+//         /         \ /         \ /         \ /
+//        +-----------+-----------+-----------+------
+//         \         / \         / \         / \
+//          \  0,0  /   \  2,0  /   \  4,0  /   \  6,0
+//    r=0 . .\  v  /  ^  \  v  /  ^  \  v  /  ^  \  v
+//           .\   /  1,0  \   /  3,0  \   /  5,0  \
+//          .  \ /         \ /         \ /         \
+//         .    +-----------+-----------+-----------+
+//        .       .    .      .    .      .    .
+//       .       .    .      .    .      .    .
+//      .       .    .      .    .      .    .
+//    q=0      .    q=2    .    q=4    .    q=6
+//            q=1         q=3         q=5
+//
+//   The trapezoid is the first three triangles on the bottom row of this
+//   diagram — cells (0,0), (1,0), and (2,0):
 
 use <params.scad>
 
