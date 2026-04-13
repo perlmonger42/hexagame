@@ -45,11 +45,11 @@ function shard_bottom_side() = tri_side() - 2 * shard_bottom_inset() * sqrt(3);
 // and occupies T-shaped recesses on the underside of adjacent tiles.
 // The wider heads at each end prevent the clip from sliding out radially.
 
-function clip_height()      = 2;      // how tall the clip rises from the table (z)
-function clip_neck_width()  = 2*5;    // neck width along the shared edge (x)
-function clip_depth()       = 2*6;    // total depth in tile-to-tile direction (y)
-function clip_hook_extra()  = 2*1.5;  // how much wider each head is per side (x)
-function clip_hook_depth()  = 2*1.5;  // depth of each head (y)
+function clip_height()      = 2;            // how tall the clip rises from the table (z)
+function clip_neck_width()  = 2 * 5;        // neck width along the shared edge (x)
+function clip_depth()       = 2 * 6 + 0.4;  // total depth in tile-to-tile direction (y)
+function clip_hook_extra()  = 2 * 1.5;      // how much wider each head is per side (x)
+function clip_hook_depth()  = 2 * 1.5;      // depth of each head (y)
 
 function clip_fillet_r()    = 1.0;      // fillet radius on top edges of clip
 
